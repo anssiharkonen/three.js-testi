@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Advanced Geometry & Physics</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body { margin: 0; padding: 0; background: #000; overflow: hidden; font-family: 'Segoe UI', sans-serif; touch-action: none; }
+        #threeCanvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; cursor: grab; }
+        #threeCanvas:active { cursor: grabbing; }
+        #controls { position: fixed; top: 20px; left: 20px; z-index: 10; display: flex; flex-direction: column; gap: 10px; }
+        .btn { background: rgba(255, 255, 255, 0.9); border: none; color: #000; padding: 12px 20px; font-weight: bold; cursor: pointer; text-transform: uppercase; border-radius: 4px; transition: 0.3s; box-shadow: 0 4px 15px rgba(0,0,0,0.5); }
+        .btn:hover { background: #0ff; }
+        #fpsCounter { position: fixed; top: 20px; right: 20px; color: #fff; background: rgba(0,0,0,0.6); padding: 10px; border: 1px solid rgba(255,255,255,0.3); z-index: 10; font-family: monospace; border-radius: 4px; }
+    </style>
+</head>
+<body>
+    <div id="controls">
+        <button id="ultraBtn" class="btn" onclick="toggleUltra()">Ultra Reflection: OFF</button>
+        <button class="btn" onclick="resetPositions()">Sekoita Sijainnit</button>
+    </div>
+    <div id="fpsCounter">FPS: --</div>
+    <canvas id="threeCanvas"></canvas>
+
+    <script>
+        let scene, camera, renderer, cubeCamera;
+        let objects = [];
+        let spotlights = [];
+        let isUltra = false;
+        let isDragging = false;
+        let mouseX = 0, mouseY = 0;
+        let targetRotX = 0, targetRotY = 0;
+        let lastTime = performance.now(), frameCount = 0;
+
+        const BOUNDS = 12; // Alueen koko, jonka sisällä objektit pysyvät
+
+        class PhysicsObject {
+            constructor(mesh, radius) {
+                this.mesh = mesh;
+                this.radius = radius;
+                this.velocity = new THREE.Vector3(
+                    (Math.random() - 0.5) * 0.05,
+                    (Math.random() - 0.5) * 0.05,
+                    (Math.random() - 0.5) * 0.05
+                );
+                this.rotationSpeed = new THREE.Vector3(
+                    Math.random() * 0.02,
+                    Math.random() * 0.02,
+                    Math.random() * 0.02
+                );
+            }
+
+            update() {
+                this.mesh.position.add(this.velocity);
+                this.mesh.rotation.x += this.rotationSpeed.x;
+                this.mesh.rotation.y += this.rotationSpeed.y;
+
+                // Törmäys seiniin (Boundary box)
+                if (Math.abs(this.mesh.position.x) > BOUNDS) this.velocity.x *= -1;
+                if (Math.abs(this.mesh.position.y) > BOUNDS) this.velocity.y *= -1;
+                if (Math.abs(this.mesh.position.z) > BOUNDS) this.velocity.z *= -1;
+            }
+        }
+
+        function init() {
+            const canvas = document.getElementById('threeCanvas');
+            renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 30;
+
+            updateReflection(512);
+
+            // Valot
+            const lightColors = [0xff0000, 0x00ff00, 0x0000ff, 0xffff00];
+            lightColors.forEach((color, i) => {
+                const light = new THREE.PointLight(color, 5, 50);
+                scene.add(light);
+                spotlights.push(light);
+            });
+
+            createComplexObjects();
+
+            canvas.addEventListener('mousedown', (e) => { isDragging = true; mouseX = e.clientX; mouseY = e.clientY; });
+            canvas.addEventListener('touchstart', (e) => { isDragging = true; mouseX = e.touches[0].clientX; mouseY = e.touches[0].clientY; });
+            window.addEventListener('mousemove', onMove);
+            window.addEventListener('mouseup', () => isDragging = false);
+            window.addEventListener('resize', onResize);
+
+            animate();
+        }
+
+        function createComplexObjects() {
+            const geometries = [
+                new THREE.TorusKnotGeometry(2, 0.6, 100, 16),
+                new THREE.TorusGeometry(3, 1, 16, 100),
+                new THREE.IcosahedronGeometry(2.5, 0),
+                new THREE.OctahedronGeometry(3, 0),
+                new THREE.BoxGeometry(4, 4, 4)
+            ];
+
+            const materials = [
+                // Peili (Kromi)
+                new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0 }),
+                // Kultainen peili
+                new THREE.MeshStandardMaterial({ color: 0xffd700, metalness: 1, roughness: 0.1 }),
+                // Läpikuultava "Lasi" (Käytetään heijastuksia)
+                new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0, roughness: 0.1, transmission: 1, thickness: 2 }),
+                // Karhea metalli
+                new THREE.MeshStandardMaterial({ color: 0x888888, metalness: 0.9, roughness: 0.5 }),
+                // Neon punainen
+                new THREE.MeshStandardMaterial({ color: 0xff0055, emissive: 0xff0000, emissiveIntensity: 2, metalness: 0.5, roughness: 0.2 })
+            ];
+
+            for (let i = 0; i < 8; i++) {
+                const geo = geometries[i % geometries.length];
+                const mat = materials[i % materials.length];
+                const mesh = new THREE.Mesh(geo, mat);
+                
+                // Lisätään reunat kaikille kovan muotoisille
+                if (mat.metalness > 0.5) {
+                    const edges = new THREE.LineSegments(
+                        new THREE.WireframeGeometry(geo),
+                        new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.2 })
+                    );
+                    mesh.add(edges);
+                }
+
+                mesh.position.set(
+                    (Math.random() - 0.5) * 20,
+                    (Math.random() - 0.5) * 20,
+                    (Math.random() - 0.5) * 20
+                );
+                
+                mat.envMap = cubeCamera.renderTarget.texture;
+                scene.add(mesh);
+                objects.push(new PhysicsObject(mesh, 4)); // Säde n. 4 törmäyksiä varten
+            }
+        }
+
+        function handleCollisions() {
+            for (let i = 0; i < objects.length; i++) {
+                for (let j = i + 1; j < objects.length; j++) {
+                    const objA = objects[i];
+                    const objB = objects[j];
+                    const dist = objA.mesh.position.distanceTo(objB.mesh.position);
+                    const minDist = objA.radius + objB.radius;
+
+                    if (dist < minDist) {
+                        // Yksinkertainen kimmotusvektori
+                        const collisionNormal = objA.mesh.position.clone().sub(objB.mesh.position).normalize();
+                        
+                        // Vaihdetaan nopeussuunnat
+                        const relativeVelocity = objA.velocity.clone().sub(objB.velocity);
+                        const velocityAlongNormal = relativeVelocity.dot(collisionNormal);
+
+                        if (velocityAlongNormal < 0) {
+                            const speed = velocityAlongNormal * 0.8; // Hieman vaimennusta
+                            const impulse = collisionNormal.multiplyScalar(speed);
+                            objA.velocity.sub(impulse);
+                            objB.velocity.add(impulse);
+                        }
+                    }
+                }
+            }
+        }
+
+        function updateReflection(res) {
+            if (cubeCamera) scene.remove(cubeCamera);
+            const rt = new THREE.WebGLCubeRenderTarget(res, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+            cubeCamera = new THREE.CubeCamera(0.1, 1000, rt);
+            scene.add(cubeCamera);
+        }
+
+        function toggleUltra() {
+            isUltra = !isUltra;
+            updateReflection(isUltra ? 1024 : 512);
+            document.getElementById('ultraBtn').innerText = `Ultra Reflection: ${isUltra ? 'ON' : 'OFF'}`;
+        }
+
+        function resetPositions() {
+            objects.forEach(obj => {
+                obj.mesh.position.set((Math.random()-0.5)*20, (Math.random()-0.5)*20, (Math.random()-0.5)*20);
+            });
+        }
+
+        function onMove(e) {
+            if (!isDragging) return;
+            const x = e.touches ? e.touches[0].clientX : e.clientX;
+            const y = e.touches ? e.touches[0].clientY : e.clientY;
+            targetRotY += (x - mouseX) * 0.005;
+            targetRotX += (y - mouseY) * 0.005;
+            mouseX = x; mouseY = y;
+        }
+
+        function onResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = performance.now() * 0.001;
+
+            scene.rotation.x += (targetRotX - scene.rotation.x) * 0.05;
+            scene.rotation.y += (targetRotY - scene.rotation.y) * 0.05;
+
+            spotlights.forEach((s, i) => {
+                s.position.x = Math.sin(time * 0.5 + i) * 15;
+                s.position.y = Math.cos(time * 0.8 + i) * 15;
+            });
+
+            handleCollisions();
+            objects.forEach(obj => obj.update());
+
+            // Päivitä heijastukset (piilota objektit vuorotellen optimaalisuuden vuoksi)
+            objects.forEach(obj => obj.mesh.visible = false);
+            cubeCamera.update(renderer, scene);
+            objects.forEach(obj => obj.mesh.visible = true);
+
+            renderer.render(scene, camera);
+            
+            frameCount++;
+            if (performance.now() >= lastTime + 1000) {
+                document.getElementById('fpsCounter').innerText = `FPS: ${frameCount}`;
+                frameCount = 0; lastTime = performance.now();
+            }
+        }
+
+        init();
+    </script>
+</body>
+</html>
